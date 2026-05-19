@@ -11,13 +11,23 @@ class StepStatus(Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     SKIPPED = "skipped"
+    COMPENSATED = "compensated"
+    COMPENSATION_FAILED = "compensation_failed"
 
 
 class WorkflowStep:
-    def __init__(self, name: str, handler: Callable, retries: int = 0, timeout: int = 300):
+    def __init__(
+        self,
+        name: str,
+        handler: Callable,
+        retries: int = 0,
+        timeout: int = 300,
+        compensation: Optional[Callable[[Any], Any]] = None,
+    ):
         self.id = str(uuid4())
         self.name = name
         self.handler = handler
+        self.compensation = compensation
         self.retries = retries
         self.timeout = timeout
         self.status = StepStatus.PENDING
@@ -33,6 +43,7 @@ class Workflow:
         self.steps: List[WorkflowStep] = []
         self._step_map: Dict[str, WorkflowStep] = {}
         self.status = StepStatus.PENDING
+        self.error: Optional[str] = None
 
     def add_step(self, step: WorkflowStep) -> "Workflow":
         self.steps.append(step)
@@ -67,20 +78,45 @@ class WorkflowManager:
             return False
 
         workflow.status = StepStatus.RUNNING
-        for step in workflow.steps:
+        completed_steps: List[WorkflowStep] = []
+        for index, step in enumerate(workflow.steps):
             step.status = StepStatus.RUNNING
             try:
                 result = step.handler()
                 step.result = result
                 step.status = StepStatus.COMPLETED
+                completed_steps.append(step)
             except Exception as e:
                 step.error = str(e)
                 step.status = StepStatus.FAILED
                 workflow.status = StepStatus.FAILED
+                workflow.error = str(e)
+                self._skip_downstream(workflow.steps[index + 1 :])
+                compensation_error = self._compensate_completed_steps(completed_steps)
+                if compensation_error:
+                    workflow.error = compensation_error
                 return False
 
         workflow.status = StepStatus.COMPLETED
         return True
+
+    def _skip_downstream(self, steps: List[WorkflowStep]) -> None:
+        for step in steps:
+            if step.status == StepStatus.PENDING:
+                step.status = StepStatus.SKIPPED
+
+    def _compensate_completed_steps(self, steps: List[WorkflowStep]) -> Optional[str]:
+        for step in reversed(steps):
+            if not step.compensation:
+                continue
+            try:
+                step.compensation(step.result)
+                step.status = StepStatus.COMPENSATED
+            except Exception as e:
+                step.error = f"compensation failed: {e}"
+                step.status = StepStatus.COMPENSATION_FAILED
+                return step.error
+        return None
 
 # 2019-03-27T19:58:07 update
 
