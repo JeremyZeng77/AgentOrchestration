@@ -35,6 +35,8 @@ class TaskScheduler:
         self._queues: Dict[str, PriorityQueue] = {}
         self._scheduled: Dict[str, float] = {}
         self._in_flight: Dict[str, Dict] = {}
+        self._dead_letter: Dict[str, Dict] = {}
+        self._task_state: Dict[str, str] = {}
         self._max_retries = 3
 
     def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
@@ -46,7 +48,15 @@ class TaskScheduler:
         if queue not in self._queues:
             self._queues[queue] = PriorityQueue()
         self._queues[queue].push(task, priority)
+        self._task_state[task_id] = "queued"
         return task_id
+
+    def _requeue(self, task: Dict, queue: str = "default", priority: int = 0) -> None:
+        task["enqueued_at"] = time.time()
+        if queue not in self._queues:
+            self._queues[queue] = PriorityQueue()
+        self._queues[queue].push(task, priority)
+        self._task_state[task["id"]] = "queued"
 
     def schedule(self, task: Dict, delay: float, queue: str = "default", priority: int = 0) -> str:
         task_id = str(uuid4())
@@ -66,20 +76,34 @@ class TaskScheduler:
             task = self._queues[queue].pop()
             if task:
                 self._in_flight[task["id"]] = task
+                self._task_state[task["id"]] = "in_flight"
                 return task
         return None
 
     def complete(self, task_id: str) -> bool:
-        return self._in_flight.pop(task_id, None) is not None
+        ok = self._in_flight.pop(task_id, None) is not None
+        if ok:
+            self._task_state[task_id] = "done"
+        return ok
 
     def fail(self, task_id: str, queue: str = "default") -> bool:
+        state = self._task_state.get(task_id)
+        if state is not None and state != "in_flight":
+            return state in {"queued", "dead", "done"}
+
         task = self._in_flight.pop(task_id, None)
-        if task:
-            task["retries"] += 1
-            if task["retries"] < self._max_retries:
-                self.enqueue(task, queue, priority=task.get("priority", 0))
-                return True
-        return False
+        if task is None:
+            return task_id in self._dead_letter
+
+        task["retries"] += 1
+        priority = task.get("priority", 0)
+        if task["retries"] < self._max_retries:
+            self._requeue(task, queue, priority=priority)
+            return True
+
+        self._dead_letter.setdefault(task_id, task)
+        self._task_state[task_id] = "dead"
+        return True
 
 # 2019-04-25T08:37:12 update
 

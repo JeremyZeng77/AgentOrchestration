@@ -36,6 +36,24 @@ class TestTaskScheduler:
         task = asyncio.run(self.scheduler.dequeue())
         assert self.scheduler.fail(task["id"])
 
+    def test_fail_is_idempotent_and_preserves_task_id_on_retry(self):
+        self.scheduler.enqueue({"type": "test"})
+        import asyncio
+
+        task = asyncio.run(self.scheduler.dequeue())
+        task_id = task["id"]
+
+        assert self.scheduler.fail(task_id)
+
+        assert self.scheduler.fail(task_id)
+
+        retried = asyncio.run(self.scheduler.dequeue())
+        assert retried is not None
+        assert retried["id"] == task_id
+        assert retried["retries"] == 1
+
+        assert asyncio.run(self.scheduler.dequeue()) is None
+
 # 2019-01-09T19:07:03 update
 
 # 2019-02-18T12:30:02 update
