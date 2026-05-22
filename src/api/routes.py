@@ -1,22 +1,35 @@
 """API route definitions."""
 
 from fastapi import APIRouter, HTTPException, Depends
-from typing import List, Dict, Optional
+from typing import Dict, List, Optional
 
 from src.agent import AgentRegistry, AgentStatus
+from src.api.auth import (
+    AuthPrincipal,
+    api_key_store,
+    create_api_key,
+    require_api_key_settings_principal,
+)
 
 router = APIRouter()
 registry = AgentRegistry()
 
 
 @router.get("/agents")
-async def list_agents(status: Optional[str] = None, group: Optional[str] = None):
+async def list_agents(
+    status: Optional[str] = None,
+    group: Optional[str] = None,
+):
     status_filter = AgentStatus(status) if status else None
     return {"agents": registry.list(status=status_filter, group=group)}
 
 
 @router.post("/agents")
-async def register_agent(name: str, agent_type: str, config: Optional[Dict] = None):
+async def register_agent(
+    name: str,
+    agent_type: str,
+    config: Optional[Dict] = None,
+):
     agent_id = registry.register(name, agent_type, config)
     return {"agent_id": agent_id, "status": "registered"}
 
@@ -53,6 +66,24 @@ async def stop_agent(agent_id: str):
 @router.get("/agents/count")
 async def agent_count():
     return {"count": registry.count()}
+
+
+@router.post("/api-keys")
+async def create_workspace_api_key(
+    scopes: List[str],
+    principal: AuthPrincipal = Depends(require_api_key_settings_principal),
+):
+    key = create_api_key(
+        api_key_store,
+        creator_token=principal.token,
+        workspace_id=principal.workspace_id,
+        requested_scopes=scopes,
+    )
+    return {
+        "token": key.token,
+        "workspace_id": key.workspace_id,
+        "scopes": sorted(key.scopes),
+    }
 
 # 2019-03-18T11:10:18 update
 
