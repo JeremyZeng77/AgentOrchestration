@@ -14,10 +14,18 @@ class StepStatus(Enum):
 
 
 class WorkflowStep:
-    def __init__(self, name: str, handler: Callable, retries: int = 0, timeout: int = 300):
+    def __init__(
+        self,
+        name: str,
+        handler: Callable,
+        retries: int = 0,
+        timeout: int = 300,
+        condition: Optional[Callable[[], bool]] = None,
+    ):
         self.id = str(uuid4())
         self.name = name
         self.handler = handler
+        self.condition = condition
         self.retries = retries
         self.timeout = timeout
         self.status = StepStatus.PENDING
@@ -33,6 +41,7 @@ class Workflow:
         self.steps: List[WorkflowStep] = []
         self._step_map: Dict[str, WorkflowStep] = {}
         self.status = StepStatus.PENDING
+        self.audit_records: List[Dict[str, str]] = []
 
     def add_step(self, step: WorkflowStep) -> "Workflow":
         self.steps.append(step)
@@ -46,6 +55,79 @@ class Workflow:
 class WorkflowManager:
     def __init__(self):
         self._workflows: Dict[str, Workflow] = {}
+
+    def _snapshot_lifecycle(self, workflow: Workflow) -> Dict[str, Any]:
+        return {
+            "workflow_status": workflow.status,
+            "steps": {
+                step.id: {
+                    "status": step.status,
+                    "result": step.result,
+                    "error": step.error,
+                }
+                for step in workflow.steps
+            },
+        }
+
+    def _restore_lifecycle(
+        self,
+        workflow: Workflow,
+        snapshot: Dict[str, Any],
+    ) -> None:
+        workflow.status = snapshot["workflow_status"]
+        for step in workflow.steps:
+            step_state = snapshot["steps"][step.id]
+            step.status = step_state["status"]
+            step.result = step_state["result"]
+            step.error = step_state["error"]
+
+    def _audit_decision(
+        self,
+        workflow: Workflow,
+        step: WorkflowStep,
+        decision: str,
+        reason: str,
+    ) -> None:
+        workflow.audit_records.append({
+            "step_id": step.id,
+            "step_name": step.name,
+            "decision": decision,
+            "reason": reason,
+        })
+
+    def _condition_allows_execution(
+        self,
+        workflow: Workflow,
+        step: WorkflowStep,
+    ) -> bool:
+        if step.condition is None:
+            return True
+
+        before = self._snapshot_lifecycle(workflow)
+        try:
+            result = step.condition()
+        except Exception as e:
+            self._restore_lifecycle(workflow, before)
+            raise ValueError(f"condition failed: {e}") from e
+
+        after = self._snapshot_lifecycle(workflow)
+        if after != before:
+            self._restore_lifecycle(workflow, before)
+            raise ValueError(
+                "condition attempted workflow lifecycle side effects"
+            )
+
+        if not isinstance(result, bool):
+            raise ValueError("condition must return bool")
+
+        if not result:
+            self._audit_decision(
+                workflow,
+                step,
+                "skipped",
+                "condition returned false",
+            )
+        return result
 
     def create_workflow(self, name: str, description: str = "") -> Workflow:
         workflow = Workflow(name, description)
@@ -68,6 +150,24 @@ class WorkflowManager:
 
         workflow.status = StepStatus.RUNNING
         for step in workflow.steps:
+            try:
+                should_run = self._condition_allows_execution(workflow, step)
+            except ValueError as e:
+                step.error = str(e)
+                step.status = StepStatus.FAILED
+                workflow.status = StepStatus.FAILED
+                self._audit_decision(
+                    workflow,
+                    step,
+                    "rejected",
+                    str(e),
+                )
+                return False
+
+            if not should_run:
+                step.status = StepStatus.SKIPPED
+                continue
+
             step.status = StepStatus.RUNNING
             try:
                 result = step.handler()
