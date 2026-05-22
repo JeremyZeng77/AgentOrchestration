@@ -1,5 +1,6 @@
 import pytest
 from src.common.config import Config
+from src.agent.sandbox import ResourceLimits
 
 
 class TestConfig:
@@ -31,6 +32,37 @@ class TestConfig:
         data = config.to_dict()
         assert data["key1"] == "value1"
         assert data["key2"] == "value2"
+
+    def test_get_resource_limits_rejects_negative_values(self):
+        config = Config()
+        config.set("sandbox.resource_limits.cpu_time", -1)
+        config.set("sandbox.resource_limits.memory_mb", 512)
+        config.set("sandbox.resource_limits.disk_mb", 100)
+
+        with pytest.raises(ValueError, match="cpu_time"):
+            config.get_resource_limits()
+
+    def test_get_resource_limits_rejects_non_numeric_values(self):
+        config = Config()
+        config.set("sandbox.resource_limits.cpu_time", "sixty")
+        config.set("sandbox.resource_limits.memory_mb", 512)
+        config.set("sandbox.resource_limits.disk_mb", 100)
+
+        with pytest.raises(ValueError, match="cpu_time"):
+            config.get_resource_limits()
+
+    def test_get_resource_limits_returns_valid_limits(self):
+        config = Config()
+        config.set("sandbox.resource_limits.cpu_time", "30")
+        config.set("sandbox.resource_limits.memory_mb", 256)
+        config.set("sandbox.resource_limits.disk_mb", 50)
+
+        limits = config.get_resource_limits()
+
+        assert isinstance(limits, ResourceLimits)
+        assert limits.cpu_time == 30
+        assert limits.memory_mb == 256
+        assert limits.disk_mb == 50
 
 # 2019-02-01T18:58:35 update
 

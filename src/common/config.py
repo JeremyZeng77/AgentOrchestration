@@ -47,6 +47,20 @@ class Config:
     def set(self, key: str, value: Any) -> None:
         self._set_nested(key, value)
 
+    def get_resource_limits(self, key: str = "sandbox.resource_limits"):
+        from src.agent.sandbox import ResourceLimits
+
+        values = self.get(key, {})
+        if values is None:
+            values = {}
+        if not isinstance(values, dict):
+            raise ValueError(f"{key} must be a mapping of resource limits")
+        return ResourceLimits(
+            cpu_time=values.get("cpu_time", 60),
+            memory_mb=values.get("memory_mb", 512),
+            disk_mb=values.get("disk_mb", 100),
+        )
+
     def to_dict(self) -> Dict:
         return self._data
 
