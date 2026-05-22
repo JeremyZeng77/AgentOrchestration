@@ -1,5 +1,7 @@
 import pytest
-from src.agent.registry import AgentRegistry, AgentStatus
+from src.agent.registry import AgentRegistry
+from src.agent.registry import AgentStatus
+from src.agent.registry import HandlerCompatibilityError
 
 
 class TestAgentRegistry:
@@ -47,6 +49,116 @@ class TestAgentRegistry:
 
     def test_delete_nonexistent_agent(self):
         assert not self.registry.delete("nonexistent-id")
+
+    def test_register_rejects_duplicate_handler_version(self):
+        self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "1.2.0"},
+        )
+
+        with pytest.raises(
+            HandlerCompatibilityError,
+            match="duplicate_handler_version",
+        ):
+            self.registry.register(
+                "payments",
+                "worker.processor",
+                {"handler_version": "1.2.0"},
+            )
+
+        assert self.registry.count() == 1
+        audit_event = self.registry.get_audit_events()[-1]
+        assert audit_event["reason"] == "duplicate_handler_version"
+
+    def test_register_rejects_stale_plugin_upgrade(self):
+        self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "1.3.0"},
+        )
+
+        with pytest.raises(
+            HandlerCompatibilityError,
+            match="stale_handler_version",
+        ):
+            self.registry.register(
+                "payments",
+                "worker.processor",
+                {"handler_version": "1.2.9"},
+            )
+
+        agent = self.registry.resolve("worker.processor", "1.0.0")
+        assert agent["version"] == "1.3.0"
+        assert self.registry.count() == 1
+
+    def test_register_rejects_major_upgrade_without_policy(self):
+        self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "1.9.0"},
+        )
+
+        with pytest.raises(
+            HandlerCompatibilityError,
+            match="major_version_upgrade_requires_policy",
+        ):
+            self.registry.register(
+                "payments",
+                "worker.processor",
+                {"handler_version": "2.0.0"},
+            )
+
+        resolved = self.registry.resolve("worker.processor", "1.0.0")
+        assert resolved["version"] == "1.9.0"
+        assert self.registry.resolve("worker.processor", "2.0.0") is None
+
+    def test_register_allows_major_upgrade_when_policy_opted_in(self):
+        self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "1.9.0"},
+        )
+        upgraded_id = self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "2.0.0", "allow_major_version_upgrade": True},
+        )
+
+        assert self.registry.get(upgraded_id)["version"] == "2.0.0"
+        resolved = self.registry.resolve("worker.processor", "2.0.0")
+        assert resolved["id"] == upgraded_id
+
+    def test_resolve_invalidates_cache_when_lifecycle_changes(self):
+        old_id = self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "1.1.0"},
+        )
+        new_id = self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "1.2.0"},
+        )
+
+        resolved = self.registry.resolve("worker.processor", "1.0.0")
+        assert resolved["id"] == new_id
+        assert self.registry.update_status(new_id, AgentStatus.STOPPED)
+        resolved = self.registry.resolve("worker.processor", "1.0.0")
+        assert resolved["id"] == old_id
+
+    def test_resolve_records_audit_event_for_incompatible_request(self):
+        self.registry.register(
+            "payments",
+            "worker.processor",
+            {"handler_version": "1.2.0"},
+        )
+
+        assert self.registry.resolve("worker.processor", "2.0.0") is None
+        audit_event = self.registry.get_audit_events()[-1]
+        assert audit_event["event"] == "handler_resolution_deferred"
+        assert audit_event["reason"] == "no_compatible_handler"
+        assert audit_event["agent_type"] == "worker.processor"
 
 # 2019-01-23T10:28:57 update
 
