@@ -1,22 +1,91 @@
 """API route definitions."""
 
-from fastapi import APIRouter, HTTPException, Depends
-from typing import List, Dict, Optional
+import re
+
+from fastapi import APIRouter, HTTPException
+from typing import Dict, Optional
 
 from src.agent import AgentRegistry, AgentStatus
 
 router = APIRouter()
 registry = AgentRegistry()
+_GROUP_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+class PublicAPIValidationError(ValueError):
+    pass
+
+
+def _validation_error(message: str) -> HTTPException:
+    return HTTPException(
+        status_code=400,
+        detail={
+            "code": "VALIDATION_FAILED",
+            "message": message,
+        },
+    )
+
+
+def _validate_agent_filters(
+    status: Optional[str], group: Optional[str]
+) -> Optional[AgentStatus]:
+    if status is None:
+        status_filter = None
+    else:
+        try:
+            status_filter = AgentStatus(status)
+        except ValueError as exc:
+            valid = ", ".join(item.value for item in AgentStatus)
+            raise PublicAPIValidationError(
+                f"status must be one of: {valid}"
+            ) from exc
+
+    if group is not None and not _GROUP_PATTERN.fullmatch(group):
+        raise PublicAPIValidationError(
+            "group must be 1-64 characters: letters, numbers, "
+            "dot, dash, or underscore"
+        )
+
+    return status_filter
+
+
+def _validate_agent_registration(
+    name: Optional[str], agent_type: Optional[str]
+) -> None:
+    if not name or not name.strip():
+        raise PublicAPIValidationError("name is required")
+    if not agent_type or not agent_type.strip():
+        raise PublicAPIValidationError("agent_type is required")
+    if len(name) > 128:
+        raise PublicAPIValidationError("name must be 128 characters or fewer")
+    if not _GROUP_PATTERN.fullmatch(agent_type):
+        raise PublicAPIValidationError(
+            "agent_type must be 1-64 characters: letters, "
+            "numbers, dot, dash, or underscore"
+        )
 
 
 @router.get("/agents")
-async def list_agents(status: Optional[str] = None, group: Optional[str] = None):
-    status_filter = AgentStatus(status) if status else None
+async def list_agents(
+    status: Optional[str] = None, group: Optional[str] = None
+):
+    try:
+        status_filter = _validate_agent_filters(status, group)
+    except PublicAPIValidationError as exc:
+        raise _validation_error(str(exc))
     return {"agents": registry.list(status=status_filter, group=group)}
 
 
 @router.post("/agents")
-async def register_agent(name: str, agent_type: str, config: Optional[Dict] = None):
+async def register_agent(
+    name: Optional[str] = None,
+    agent_type: Optional[str] = None,
+    config: Optional[Dict] = None,
+):
+    try:
+        _validate_agent_registration(name, agent_type)
+    except PublicAPIValidationError as exc:
+        raise _validation_error(str(exc))
     agent_id = registry.register(name, agent_type, config)
     return {"agent_id": agent_id, "status": "registered"}
 
