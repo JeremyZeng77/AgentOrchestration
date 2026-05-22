@@ -1,7 +1,7 @@
 """Workflow Manager — Defines and executes multi-step agent workflows."""
 
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from uuid import uuid4
 
 
@@ -13,13 +13,59 @@ class StepStatus(Enum):
     SKIPPED = "skipped"
 
 
+class WorkflowValidationError(ValueError):
+    pass
+
+
+_SENSITIVE_INPUT_HINTS = (
+    "api_key",
+    "authorization",
+    "credential",
+    "password",
+    "private_key",
+    "secret",
+    "token",
+)
+
+
+def _normalize_input_name(name: str) -> str:
+    return str(name).strip()
+
+
+def _is_sensitive_input(name: str, definition: Any) -> bool:
+    normalized = _normalize_input_name(name).lower()
+    if any(hint in normalized for hint in _SENSITIVE_INPUT_HINTS):
+        return True
+
+    if isinstance(definition, dict):
+        return bool(
+            definition.get("sensitive")
+            or definition.get("secret")
+            or definition.get("format") in {"password", "secret"}
+        )
+
+    return False
+
+
 class WorkflowStep:
-    def __init__(self, name: str, handler: Callable, retries: int = 0, timeout: int = 300):
+    def __init__(
+        self,
+        name: str,
+        handler: Callable,
+        retries: int = 0,
+        timeout: int = 300,
+        input_schema: Optional[Dict[str, Any]] = None,
+        sensitive_inputs: Optional[Iterable[str]] = None,
+    ):
         self.id = str(uuid4())
         self.name = name
         self.handler = handler
         self.retries = retries
         self.timeout = timeout
+        self.input_schema = input_schema or {}
+        self.sensitive_inputs: Set[str] = {
+            _normalize_input_name(item) for item in (sensitive_inputs or [])
+        }
         self.status = StepStatus.PENDING
         self.result: Any = None
         self.error: Optional[str] = None
@@ -33,11 +79,38 @@ class Workflow:
         self.steps: List[WorkflowStep] = []
         self._step_map: Dict[str, WorkflowStep] = {}
         self.status = StepStatus.PENDING
+        self.audit_records: List[Dict[str, Any]] = []
 
     def add_step(self, step: WorkflowStep) -> "Workflow":
+        self._validate_step_inputs(step)
         self.steps.append(step)
         self._step_map[step.id] = step
         return self
+
+    def _validate_step_inputs(self, step: WorkflowStep) -> None:
+        sensitive_fields = {
+            _normalize_input_name(name)
+            for name, definition in step.input_schema.items()
+            if _is_sensitive_input(name, definition)
+        }
+        undeclared = sorted(sensitive_fields - step.sensitive_inputs)
+        if not undeclared:
+            return
+
+        self.audit_records.append(
+            {
+                "decision": "reject_step",
+                "reason": "undeclared_sensitive_inputs",
+                "workflow_id": self.id,
+                "workflow_status": self.status.value,
+                "step_name": step.name,
+                "fields": undeclared,
+            }
+        )
+        raise WorkflowValidationError(
+            "sensitive inputs must be declared explicitly: "
+            + ", ".join(undeclared)
+        )
 
     def get_step(self, step_id: str) -> Optional[WorkflowStep]:
         return self._step_map.get(step_id)
