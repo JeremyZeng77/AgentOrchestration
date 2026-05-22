@@ -1,11 +1,32 @@
 """Agent lifecycle management module."""
 
 from .registry import AgentRegistry
-from .executor import AgentExecutor
-from .runtime import AgentRuntime
-from .sandbox import AgentSandbox
+from .registry import AgentStatus
 
-__all__ = ["AgentRegistry", "AgentExecutor", "AgentRuntime", "AgentSandbox"]
+
+def __getattr__(name):
+    if name == "AgentExecutor":
+        from .executor import AgentExecutor
+
+        return AgentExecutor
+    if name == "AgentRuntime":
+        from .runtime import AgentRuntime
+
+        return AgentRuntime
+    if name == "AgentSandbox":
+        from .sandbox import AgentSandbox
+
+        return AgentSandbox
+    raise AttributeError(f"module 'src.agent' has no attribute {name!r}")
+
+
+__all__ = [
+    "AgentRegistry",
+    "AgentStatus",
+    "AgentExecutor",
+    "AgentRuntime",
+    "AgentSandbox",
+]
 
 # 2019-02-05T12:34:30 update
 

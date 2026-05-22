@@ -18,6 +18,8 @@ class OrchestrationEngine:
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
         self.agent_timeout = agent_timeout
         self._running = False
+        self._state_revisions: Dict[str, int] = {}
+        self._reducer_errors: List[Dict[str, Any]] = []
         self._hooks: Dict[str, List[Callable]] = {
             "pre_execute": [],
             "post_execute": [],
@@ -28,6 +30,99 @@ class OrchestrationEngine:
     def register_hook(self, event: str, callback: Callable) -> None:
         if event in self._hooks:
             self._hooks[event].append(callback)
+
+    def get_reducer_errors(self) -> List[Dict[str, Any]]:
+        return list(self._reducer_errors)
+
+    def _record_reducer_error(
+        self,
+        *,
+        agent_id: str,
+        task_id: Optional[str],
+        reason: str,
+        current_status: Optional[str],
+        attempted_status: AgentStatus,
+        expected_status: Optional[AgentStatus],
+        revision: int,
+        expected_revision: Optional[int],
+        attempt: int,
+    ) -> None:
+        self._reducer_errors.append(
+            {
+                "reason": reason,
+                "agent_id": agent_id,
+                "task_id": task_id,
+                "current_status": current_status,
+                "attempted_status": attempted_status.value,
+                "expected_status": (
+                    expected_status.value if expected_status else None
+                ),
+                "revision": revision,
+                "expected_revision": expected_revision,
+                "attempt": attempt,
+            }
+        )
+
+    def _commit_agent_status(
+        self,
+        agent_id: str,
+        expected_status: AgentStatus,
+        next_status: AgentStatus,
+        *,
+        task_id: Optional[str] = None,
+        attempt: int = 0,
+        expected_revision: Optional[int] = None,
+    ) -> bool:
+        agent = self.registry.get(agent_id)
+        revision = self._state_revisions.get(agent_id, 0)
+
+        if not agent:
+            self._record_reducer_error(
+                agent_id=agent_id,
+                task_id=task_id,
+                reason="agent_missing",
+                current_status=None,
+                attempted_status=next_status,
+                expected_status=expected_status,
+                revision=revision,
+                expected_revision=expected_revision,
+                attempt=attempt,
+            )
+            return False
+
+        current_status = agent["status"]
+        if expected_revision is not None and expected_revision != revision:
+            self._record_reducer_error(
+                agent_id=agent_id,
+                task_id=task_id,
+                reason="stale_revision",
+                current_status=current_status,
+                attempted_status=next_status,
+                expected_status=expected_status,
+                revision=revision,
+                expected_revision=expected_revision,
+                attempt=attempt,
+            )
+            return False
+
+        if current_status != expected_status.value:
+            self._record_reducer_error(
+                agent_id=agent_id,
+                task_id=task_id,
+                reason="invalid_lifecycle_transition",
+                current_status=current_status,
+                attempted_status=next_status,
+                expected_status=expected_status,
+                revision=revision,
+                expected_revision=expected_revision,
+                attempt=attempt,
+            )
+            return False
+
+        if not self.registry.update_status(agent_id, next_status):
+            return False
+        self._state_revisions[agent_id] = revision + 1
+        return True
 
     async def start(self) -> None:
         self._running = True
@@ -55,12 +150,25 @@ class OrchestrationEngine:
             if not agent:
                 raise ValueError(f"Agent {agent_id} not found")
 
-            self.registry.update_status(agent_id, AgentStatus.RUNNING)
+            if not self._commit_agent_status(
+                agent_id,
+                AgentStatus.PENDING,
+                AgentStatus.RUNNING,
+                task_id=task_id,
+                attempt=task.get("retries", 0),
+            ):
+                return
             result = await asyncio.wait_for(
                 self._run_agent_task(agent, task),
                 timeout=self.agent_timeout,
             )
-            self.registry.update_status(agent_id, AgentStatus.PAUSED)
+            self._commit_agent_status(
+                agent_id,
+                AgentStatus.RUNNING,
+                AgentStatus.PAUSED,
+                task_id=task_id,
+                attempt=task.get("retries", 0),
+            )
 
             for hook in self._hooks["post_execute"]:
                 await hook(task, result)
@@ -69,6 +177,13 @@ class OrchestrationEngine:
 
         except Exception as e:
             logger.error(f"Task {task_id} failed: {e}")
+            self._commit_agent_status(
+                agent_id,
+                AgentStatus.RUNNING,
+                AgentStatus.FAILED,
+                task_id=task_id,
+                attempt=task.get("retries", 0),
+            )
             for hook in self._hooks["on_error"]:
                 await hook(task, e)
 
@@ -82,7 +197,10 @@ class OrchestrationEngine:
         )
 
     def _execute_in_thread(self, agent: Dict, task: Dict) -> Any:
-        return {"status": "completed", "output": f"Task {task['id']} processed by {agent['name']}"}
+        return {
+            "status": "completed",
+            "output": f"Task {task['id']} processed by {agent['name']}",
+        }
 
 # 2019-04-24T14:55:39 update
 
