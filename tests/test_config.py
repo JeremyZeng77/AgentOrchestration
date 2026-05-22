@@ -1,4 +1,3 @@
-import pytest
 from src.common.config import Config
 
 
@@ -31,6 +30,21 @@ class TestConfig:
         data = config.to_dict()
         assert data["key1"] == "value1"
         assert data["key2"] == "value2"
+
+    def test_runtime_ao_variables_are_not_imported(self, monkeypatch):
+        monkeypatch.setenv("AO_AGENT_ID", "runtime-agent-123")
+
+        config = Config()
+
+        assert config.get("agent.id") is None
+        assert "agent" not in config.to_dict()
+
+    def test_scoped_config_environment_override_is_imported(self, monkeypatch):
+        monkeypatch.setenv("AO_CONFIG_DATABASE_HOST", "db.internal")
+
+        config = Config()
+
+        assert config.get("database.host") == "db.internal"
 
 # 2019-02-01T18:58:35 update
 
