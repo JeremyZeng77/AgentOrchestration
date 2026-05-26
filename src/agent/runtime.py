@@ -8,6 +8,7 @@ from enum import Enum
 from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
+RESERVED_CHILD_ENV_KEYS = {"AO_AGENT_ID"}
 
 
 class RuntimeState(Enum):
@@ -31,6 +32,15 @@ class AgentRuntime:
         self._states[agent_id] = RuntimeState.STARTING
         process_env = os.environ.copy()
         if env:
+            reserved = RESERVED_CHILD_ENV_KEYS.intersection(env)
+            if reserved:
+                self._states[agent_id] = RuntimeState.CRASHED
+                logger.error(
+                    "Rejected reserved child environment overrides for %s: %s",
+                    agent_id,
+                    ", ".join(sorted(reserved)),
+                )
+                return False
             process_env.update(env)
         process_env["AO_AGENT_ID"] = agent_id
 
