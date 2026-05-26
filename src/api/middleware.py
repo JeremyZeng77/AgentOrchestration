@@ -1,13 +1,92 @@
 """API middleware components."""
 
+from contextvars import ContextVar
 import time
 import logging
-from typing import Callable
+from typing import Callable, Dict, Optional
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
+_proxy_context: ContextVar[Optional[Dict[str, str]]] = ContextVar("proxy_context", default=None)
+
+
+def get_current_proxy_context() -> Optional[Dict[str, str]]:
+    return _proxy_context.get()
+
+
+def _normalize_forwarded_value(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    items = [item.strip().strip('"').lower() for item in value.split(",") if item.strip()]
+    if not items:
+        return None
+    return items[0]
+
+
+def _parse_forwarded_header(value: Optional[str]) -> Dict[str, str]:
+    parsed: Dict[str, str] = {}
+    if not value:
+        return parsed
+
+    first_entry = value.split(",", 1)[0]
+    for part in first_entry.split(";"):
+        if "=" not in part:
+            continue
+        key, raw = part.split("=", 1)
+        parsed[key.strip().lower()] = raw.strip().strip('"').lower()
+    return parsed
+
+
+class ProxyHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        proxy_context = self._build_proxy_context(request)
+        token = _proxy_context.set(proxy_context)
+        request.state.proxy_context = proxy_context
+
+        try:
+            if self._has_conflicting_forwarded_headers(request, proxy_context):
+                logger.warning("Rejected conflicting forwarded headers")
+                return Response(
+                    status_code=400,
+                    content="Conflicting forwarded headers",
+                    headers={"X-Proxy-Validation": "rejected"},
+                )
+
+            response = await call_next(request)
+            response.headers["X-Proxy-Validation"] = "passed"
+            return response
+        finally:
+            request.state.proxy_context = None
+            _proxy_context.reset(token)
+
+    def _build_proxy_context(self, request: Request) -> Optional[Dict[str, str]]:
+        forwarded = _parse_forwarded_header(request.headers.get("Forwarded"))
+        host = _normalize_forwarded_value(request.headers.get("X-Forwarded-Host")) or forwarded.get("host")
+        proto = _normalize_forwarded_value(request.headers.get("X-Forwarded-Proto")) or forwarded.get("proto")
+
+        if host is None and proto is None:
+            return None
+
+        context: Dict[str, str] = {}
+        if host is not None:
+            context["host"] = host
+        if proto is not None:
+            context["proto"] = proto
+        return context
+
+    def _has_conflicting_forwarded_headers(self, request: Request, proxy_context: Optional[Dict[str, str]]) -> bool:
+        forwarded = _parse_forwarded_header(request.headers.get("Forwarded"))
+        x_host = _normalize_forwarded_value(request.headers.get("X-Forwarded-Host"))
+        x_proto = _normalize_forwarded_value(request.headers.get("X-Forwarded-Proto"))
+
+        if forwarded.get("host") and x_host and forwarded["host"] != x_host:
+            return True
+        if forwarded.get("proto") and x_proto and forwarded["proto"] != x_proto:
+            return True
+
+        return False
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
