@@ -1,5 +1,15 @@
+import importlib.util
+from pathlib import Path
+
 import pytest
-from src.orchestrator.scheduler import TaskScheduler
+
+
+SCHEDULER_PATH = Path(__file__).resolve().parents[1] / "src" / "orchestrator" / "scheduler.py"
+SCHEDULER_SPEC = importlib.util.spec_from_file_location("task_scheduler", SCHEDULER_PATH)
+scheduler_module = importlib.util.module_from_spec(SCHEDULER_SPEC)
+assert SCHEDULER_SPEC.loader is not None
+SCHEDULER_SPEC.loader.exec_module(scheduler_module)
+TaskScheduler = scheduler_module.TaskScheduler
 
 
 class TestTaskScheduler:
@@ -35,6 +45,25 @@ class TestTaskScheduler:
         import asyncio
         task = asyncio.run(self.scheduler.dequeue())
         assert self.scheduler.fail(task["id"])
+
+    def test_dependency_health_gate_defers_ready_task_until_recovered(self):
+        import asyncio
+
+        self.scheduler._dependency_health = lambda task, queue: False
+        task_id = self.scheduler.schedule({"type": "health-checked"}, delay=0)
+
+        assert asyncio.run(self.scheduler.dequeue()) is None
+
+        scheduled = self.scheduler._scheduled[task_id]
+        assert scheduled["state"] == "scheduled"
+        assert scheduled["audit"][-1]["decision"] == "deferred"
+        assert scheduled["audit"][-1]["reason"] == "dependency_unhealthy"
+
+        self.scheduler._dependency_health = lambda task, queue: True
+        task = asyncio.run(self.scheduler.dequeue())
+
+        assert task["id"] == task_id
+        assert [entry["decision"] for entry in task["scheduler_audit"][-2:]] == ["deferred", "released"]
 
 # 2019-01-09T19:07:03 update
 
