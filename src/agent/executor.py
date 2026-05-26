@@ -15,19 +15,27 @@ class AgentExecutor:
 
     async def execute(self, agent_id: str, task: Dict[str, Any], handler: Callable) -> str:
         execution_id = str(uuid4())
+        task_obj = asyncio.create_task(
+            self._run_and_store_execution(execution_id, agent_id, task, handler)
+        )
+        self._active_tasks[execution_id] = task_obj
+        return execution_id
+
+    async def _run_and_store_execution(
+        self,
+        execution_id: str,
+        agent_id: str,
+        task: Dict[str, Any],
+        handler: Callable,
+    ) -> None:
         async with self._semaphore:
-            task_obj = asyncio.create_task(
-                self._run_execution(execution_id, agent_id, task, handler)
-            )
-            self._active_tasks[execution_id] = task_obj
             try:
-                result = await task_obj
+                result = await self._run_execution(execution_id, agent_id, task, handler)
                 self._results[execution_id] = result
             except Exception as e:
                 self._results[execution_id] = {"error": str(e)}
             finally:
                 self._active_tasks.pop(execution_id, None)
-        return execution_id
 
     async def _run_execution(self, exec_id: str, agent_id: str, task: Dict, handler: Callable) -> Any:
         start = time.time()
