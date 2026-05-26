@@ -60,6 +60,7 @@ class TestTaskScheduler:
         assert task["id"] == task_id
         assert task["type"] == "scheduled"
         assert task["payload"] == {"data": 7}
+        assert task["priority"] == 9
 
     def test_scheduled_task_stays_in_its_target_queue(self):
         import asyncio
@@ -90,6 +91,31 @@ class TestTaskScheduler:
         monotonic_now = 15.0
         task = asyncio.run(self.scheduler.dequeue())
         assert task["type"] == "heartbeat"
+
+    def test_scheduled_task_audit_is_bounded_and_payload_free(self):
+        import asyncio
+
+        self.scheduler._audit_limit = 3
+        self.scheduler.schedule({"type": "background", "payload": {"secret": "x"}}, delay=0, queue="background")
+
+        for _ in range(4):
+            assert asyncio.run(self.scheduler.dequeue(queue="default")) is None
+
+        task = asyncio.run(self.scheduler.dequeue(queue="background"))
+        audit = task["scheduler_audit"]
+
+        assert len(audit) == 3
+        assert [entry["decision"] for entry in audit] == ["deferred", "deferred", "released"]
+        assert all("payload" not in entry for entry in audit)
+
+    def test_scheduled_task_releases_only_once(self):
+        task_id = self.scheduler.schedule({"type": "heartbeat"}, delay=0)
+
+        assert self.scheduler._release_scheduled_task(task_id, "default") is True
+        assert self.scheduler._release_scheduled_task(task_id, "default") is False
+
+        task = self.scheduler._queues["default"].pop()
+        assert task["id"] == task_id
 
 # 2019-01-09T19:07:03 update
 

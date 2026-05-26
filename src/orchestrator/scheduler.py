@@ -36,6 +36,7 @@ class TaskScheduler:
         self._scheduled: Dict[str, Dict[str, Any]] = {}
         self._in_flight: Dict[str, Dict] = {}
         self._max_retries = 3
+        self._audit_limit = 5
         self._clock = time.monotonic
         self._wall_clock = time.time
 
@@ -43,6 +44,8 @@ class TaskScheduler:
         task_id = str(uuid4())
         task["id"] = task_id
         task["enqueued_at"] = self._wall_clock()
+        task["queue"] = queue
+        task["priority"] = priority
         task["retries"] = 0
 
         if queue not in self._queues:
@@ -54,28 +57,26 @@ class TaskScheduler:
         task_id = str(uuid4())
         task["id"] = task_id
         task["enqueued_at"] = self._wall_clock()
+        task["queue"] = queue
+        task["priority"] = priority
         task["retries"] = 0
-        self._scheduled[task_id] = {
+        scheduled = {
             "ready_at": self._clock() + delay,
+            "state": "scheduled",
             "task": task,
             "queue": queue,
             "priority": priority,
+            "audit": [],
         }
+        self._record_scheduled_decision(scheduled, "scheduled", queue)
+        self._scheduled[task_id] = scheduled
         return task_id
 
     async def dequeue(self, queue: str = "default", timeout: float = 1.0) -> Optional[Dict]:
         now = self._clock()
         expired = [tid for tid, scheduled in self._scheduled.items() if scheduled["ready_at"] <= now]
         for tid in expired:
-            scheduled = self._scheduled.pop(tid)
-            task = scheduled["task"]
-            target_queue = scheduled["queue"]
-            if task and target_queue == queue:
-                if target_queue not in self._queues:
-                    self._queues[target_queue] = PriorityQueue()
-                self._queues[target_queue].push(task, scheduled["priority"])
-            elif task:
-                self._scheduled[tid] = scheduled
+            self._release_scheduled_task(tid, queue)
 
         if queue in self._queues and len(self._queues[queue]) > 0:
             task = self._queues[queue].pop()
@@ -95,6 +96,37 @@ class TaskScheduler:
                 self.enqueue(task, queue, priority=task.get("priority", 0))
                 return True
         return False
+
+    def _record_scheduled_decision(self, scheduled: Dict[str, Any], decision: str, queue: str) -> None:
+        audit = scheduled["audit"]
+        audit.append(
+            {
+                "decision": decision,
+                "queue": queue,
+                "at": self._wall_clock(),
+            }
+        )
+        if len(audit) > self._audit_limit:
+            del audit[:-self._audit_limit]
+
+    def _release_scheduled_task(self, task_id: str, queue: str) -> bool:
+        scheduled = self._scheduled.get(task_id)
+        if not scheduled or scheduled["state"] != "scheduled":
+            return False
+        if scheduled["queue"] != queue:
+            self._record_scheduled_decision(scheduled, "deferred", queue)
+            return False
+
+        scheduled["state"] = "queued"
+        self._record_scheduled_decision(scheduled, "released", queue)
+
+        task = scheduled["task"]
+        task["scheduler_audit"] = list(scheduled["audit"])
+        if queue not in self._queues:
+            self._queues[queue] = PriorityQueue()
+        self._queues[queue].push(task, scheduled["priority"])
+        self._scheduled.pop(task_id, None)
+        return True
 
 # 2019-04-25T08:37:12 update
 
