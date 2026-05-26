@@ -32,6 +32,23 @@ class TestConfig:
         assert data["key1"] == "value1"
         assert data["key2"] == "value2"
 
+    def test_runtime_only_ao_variables_are_not_imported(self, monkeypatch):
+        monkeypatch.setenv("AO_AGENT_ID", "runtime-only-agent")
+
+        config = Config()
+
+        assert config.get("agent.id") is None
+        assert "agent" not in config.to_dict()
+
+    def test_scoped_ao_config_prefix_imports_documented_override(self, monkeypatch):
+        monkeypatch.setenv("AO_CONFIG_APP_NAME", "overridden")
+        monkeypatch.setenv("AO_APP_PORT", "8081")
+
+        config = Config()
+
+        assert config.get("app.name") == "overridden"
+        assert config.get("app.port") is None
+
 # 2019-02-01T18:58:35 update
 
 # 2019-07-31T13:45:15 update
