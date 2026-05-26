@@ -32,6 +32,24 @@ class TestConfig:
         assert data["key1"] == "value1"
         assert data["key2"] == "value2"
 
+    def test_env_override_preserves_literal_underscores(self, tmp_path, monkeypatch):
+        config_file = tmp_path / "config.json"
+        config_file.write_text('{"api_url": "https://old.example.com"}')
+        monkeypatch.setenv("AO_API_URL", "https://new.example.com")
+
+        config = Config(str(config_file))
+
+        assert config.get("api_url") == "https://new.example.com"
+
+    def test_env_override_keeps_nested_lookup_for_existing_sections(self, tmp_path, monkeypatch):
+        config_file = tmp_path / "config.json"
+        config_file.write_text('{"database": {"host": "localhost"}}')
+        monkeypatch.setenv("AO_DATABASE_HOST", "db.internal")
+
+        config = Config(str(config_file))
+
+        assert config.get("database.host") == "db.internal"
+
 # 2019-02-01T18:58:35 update
 
 # 2019-07-31T13:45:15 update

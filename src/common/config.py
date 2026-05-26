@@ -20,8 +20,41 @@ class Config:
         prefix = "AO_"
         for key, value in os.environ.items():
             if key.startswith(prefix):
-                config_key = key[len(prefix):].lower().replace("_", ".")
+                config_key = self._resolve_env_override_key(key[len(prefix):].lower())
                 self._set_nested(config_key, value)
+
+    def _resolve_env_override_key(self, env_key: str) -> str:
+        parts = env_key.split("_")
+        if not parts:
+            return env_key
+
+        resolved = []
+        current = self._data
+        index = 0
+
+        while index < len(parts):
+            if not isinstance(current, dict) or not current:
+                resolved.extend(parts[index:])
+                break
+
+            match = None
+            for end in range(len(parts), index, -1):
+                candidate = "_".join(parts[index:end])
+                if candidate in current:
+                    match = candidate
+                    index = end
+                    break
+
+            if match is None:
+                resolved.append(parts[index])
+                current = current.get(parts[index], {}) if isinstance(current, dict) else {}
+                index += 1
+                continue
+
+            resolved.append(match)
+            current = current.get(match, {}) if isinstance(current, dict) else {}
+
+        return ".".join(resolved)
 
     def _set_nested(self, key: str, value: Any) -> None:
         parts = key.split(".")
