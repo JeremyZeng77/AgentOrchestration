@@ -32,6 +32,27 @@ class TestConfig:
         assert data["key1"] == "value1"
         assert data["key2"] == "value2"
 
+    def test_env_override_coerces_false_to_boolean(self, monkeypatch):
+        monkeypatch.setenv("AO_FEATURE_ENABLED", "false")
+
+        config = Config()
+
+        assert config.get("feature.enabled") is False
+
+    def test_env_override_coerces_true_to_boolean(self, monkeypatch):
+        monkeypatch.setenv("AO_FEATURE_ENABLED", "TRUE")
+
+        config = Config()
+
+        assert config.get("feature.enabled") is True
+
+    def test_env_override_keeps_non_boolean_strings(self, monkeypatch):
+        monkeypatch.setenv("AO_FEATURE_ENABLED", "disabled-by-admin")
+
+        config = Config()
+
+        assert config.get("feature.enabled") == "disabled-by-admin"
+
 # 2019-02-01T18:58:35 update
 
 # 2019-07-31T13:45:15 update
