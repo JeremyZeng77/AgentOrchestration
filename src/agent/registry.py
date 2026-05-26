@@ -4,7 +4,7 @@ import json
 import time
 import uuid
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class AgentStatus(Enum):
@@ -21,16 +21,22 @@ class AgentRegistry:
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
         self._index: Dict[str, List[str]] = {}
+        self._resolution_cache: Dict[Tuple[str, Optional[str]], List[str]] = {}
+        self._audit: List[Dict[str, Any]] = []
+        self._audit_limit = 20
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
         agent_id = str(uuid.uuid4())
         timestamp = time.time()
+        normalized_config = dict(config or {})
+        tenant_id = normalized_config.get("tenant_id")
         self._agents[agent_id] = {
             "id": agent_id,
             "name": name,
             "type": agent_type,
             "status": AgentStatus.PENDING.value,
-            "config": config or {},
+            "config": normalized_config,
+            "tenant_id": tenant_id,
             "created_at": timestamp,
             "updated_at": timestamp,
             "version": "1.0.0",
@@ -40,25 +46,61 @@ class AgentRegistry:
         if group not in self._index:
             self._index[group] = []
         self._index[group].append(agent_id)
+        self._invalidate_resolution_cache(agent_type, tenant_id, "register")
         return agent_id
 
     def get(self, agent_id: str) -> Optional[Dict[str, Any]]:
         return self._agents.get(agent_id)
 
-    def list(self, status: Optional[AgentStatus] = None, group: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list(
+        self,
+        status: Optional[AgentStatus] = None,
+        group: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         agents = self._agents.values()
         if status:
             agents = [a for a in agents if a["status"] == status.value]
         if group:
             agent_ids = self._index.get(group, [])
             agents = [a for a in agents if a["id"] in agent_ids]
+        if tenant_id is None:
+            agents = [a for a in agents if not a.get("tenant_id")]
+        else:
+            agents = [a for a in agents if a.get("tenant_id") in (None, tenant_id)]
         return list(agents)
+
+    def resolve(self, agent_type: str, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        cache_key = (agent_type, tenant_id)
+        if cache_key in self._resolution_cache:
+            self._record_audit("cache_hit", agent_type, tenant_id)
+            return [self._agents[agent_id] for agent_id in self._resolution_cache[cache_key]]
+
+        matches = [agent for agent in self._agents.values() if agent["type"] == agent_type]
+        tenant_scoped = [agent for agent in matches if agent.get("tenant_id")]
+        global_agents = [agent for agent in matches if not agent.get("tenant_id")]
+
+        if tenant_id is None and tenant_scoped:
+            self._record_audit("tenant_context_required", agent_type, tenant_id)
+            self._resolution_cache[cache_key] = []
+            return []
+
+        resolved = list(global_agents)
+        if tenant_id is not None:
+            resolved.extend(agent for agent in tenant_scoped if agent.get("tenant_id") == tenant_id)
+
+        resolved.sort(key=lambda agent: agent["created_at"])
+        self._resolution_cache[cache_key] = [agent["id"] for agent in resolved]
+        self._record_audit("resolved", agent_type, tenant_id)
+        return resolved
 
     def update_status(self, agent_id: str, status: AgentStatus) -> bool:
         if agent_id not in self._agents:
             return False
         self._agents[agent_id]["status"] = status.value
         self._agents[agent_id]["updated_at"] = time.time()
+        agent = self._agents[agent_id]
+        self._invalidate_resolution_cache(agent["type"], agent.get("tenant_id"), "status_update")
         return True
 
     def delete(self, agent_id: str) -> bool:
@@ -68,10 +110,43 @@ class AgentRegistry:
         group = agent["type"].split(".")[0]
         if group in self._index and agent_id in self._index[group]:
             self._index[group].remove(agent_id)
+        self._invalidate_resolution_cache(agent["type"], agent.get("tenant_id"), "delete")
         return True
 
     def count(self) -> int:
         return len(self._agents)
+
+    def get_audit_log(self) -> List[Dict[str, Any]]:
+        return list(self._audit)
+
+    def _invalidate_resolution_cache(self, agent_type: str, tenant_id: Optional[str], reason: str) -> None:
+        keys_to_remove = [
+            key for key in self._resolution_cache
+            if key[0] == agent_type and (key[1] is None or tenant_id is None or key[1] == tenant_id)
+        ]
+        for key in keys_to_remove:
+            self._resolution_cache.pop(key, None)
+        self._record_audit("cache_invalidated", agent_type, tenant_id, reason=reason)
+
+    def _record_audit(
+        self,
+        decision: str,
+        agent_type: str,
+        tenant_id: Optional[str],
+        *,
+        reason: Optional[str] = None,
+    ) -> None:
+        self._audit.append(
+            {
+                "decision": decision,
+                "agent_type": agent_type,
+                "tenant_id": tenant_id,
+                "reason": reason,
+                "at": time.time(),
+            }
+        )
+        if len(self._audit) > self._audit_limit:
+            del self._audit[:-self._audit_limit]
 
 # 2019-01-29T11:24:49 update
 
