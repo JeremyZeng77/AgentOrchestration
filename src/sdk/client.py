@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -29,10 +30,17 @@ class OrchestratorClient:
             return {"error": e.code, "message": e.reason}
 
     def register_agent(self, name: str, agent_type: str, config: Dict = None) -> Dict:
+        if config is None:
+            config_payload = {}
+        elif isinstance(config, Mapping):
+            config_payload = dict(config)
+        else:
+            raise TypeError("config must be a mapping")
+
         return self._request("POST", "/agents", {
             "name": name,
             "agent_type": agent_type,
-            "config": config or {},
+            "config": config_payload,
         })
 
     def list_agents(self, status: str = None) -> Dict:
