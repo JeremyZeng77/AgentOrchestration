@@ -32,6 +32,20 @@ class TestConfig:
         assert data["key1"] == "value1"
         assert data["key2"] == "value2"
 
+    @pytest.mark.parametrize("invalid_key", ["", ".", "app.", ".port", "app..port"])
+    def test_set_rejects_empty_dotted_segments(self, invalid_key):
+        config = Config()
+
+        with pytest.raises(ValueError, match="key"):
+            config.set(invalid_key, "value")
+
+    @pytest.mark.parametrize("invalid_key", ["", ".", "app.", ".port", "app..port"])
+    def test_get_rejects_empty_dotted_segments(self, invalid_key):
+        config = Config()
+
+        with pytest.raises(ValueError, match="key"):
+            config.get(invalid_key)
+
 # 2019-02-01T18:58:35 update
 
 # 2019-07-31T13:45:15 update
