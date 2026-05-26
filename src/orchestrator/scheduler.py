@@ -33,15 +33,21 @@ class PriorityQueue:
 class TaskScheduler:
     def __init__(self):
         self._queues: Dict[str, PriorityQueue] = {}
-        self._scheduled: Dict[str, float] = {}
+        self._scheduled: Dict[str, Dict[str, Any]] = {}
+        self._runs: Dict[str, Dict[str, Any]] = {}
         self._in_flight: Dict[str, Dict] = {}
         self._max_retries = 3
+        self._audit_limit = 5
+        self._clock = time.monotonic
+        self._wall_clock = time.time
 
     def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
-        task_id = str(uuid4())
+        task_id = task.get("id") or str(uuid4())
         task["id"] = task_id
-        task["enqueued_at"] = time.time()
-        task["retries"] = 0
+        task["enqueued_at"] = self._wall_clock()
+        task["queue"] = queue
+        task["priority"] = priority
+        task["retries"] = task.get("retries", 0)
 
         if queue not in self._queues:
             self._queues[queue] = PriorityQueue()
@@ -49,37 +55,131 @@ class TaskScheduler:
         return task_id
 
     def schedule(self, task: Dict, delay: float, queue: str = "default", priority: int = 0) -> str:
+        task_copy = dict(task)
+        run_key = task_copy.get("run_key")
+        event_seq = int(task_copy.get("event_seq", 0))
+        existing = self._runs.get(run_key) if run_key else None
+
+        if existing:
+            current_seq = existing["event_seq"]
+            current_state = existing["state"]
+
+            if event_seq <= current_seq:
+                self._record_run_decision(existing, "deduped", queue)
+                return existing["task_id"]
+
+            if current_state in {"queued", "in_flight"}:
+                self._record_run_decision(existing, "deferred", queue)
+                return existing["task_id"]
+
+            task_id = existing["task_id"]
+            task_copy["id"] = task_id
+            task_copy["retries"] = 0
+            existing.update(
+                {
+                    "task": task_copy,
+                    "queue": queue,
+                    "priority": priority,
+                    "ready_at": self._clock() + delay,
+                    "event_seq": event_seq,
+                    "state": "scheduled",
+                }
+            )
+            self._record_run_decision(existing, "rescheduled", queue)
+            self._scheduled[task_id] = existing
+            return task_id
+
         task_id = str(uuid4())
-        task["id"] = task_id
-        self._scheduled[task_id] = time.time() + delay
+        task_copy["id"] = task_id
+        task_copy["retries"] = 0
+        record = {
+            "task_id": task_id,
+            "run_key": run_key,
+            "task": task_copy,
+            "queue": queue,
+            "priority": priority,
+            "ready_at": self._clock() + delay,
+            "event_seq": event_seq,
+            "state": "scheduled",
+            "audit": [],
+        }
+        self._record_run_decision(record, "scheduled", queue)
+        self._scheduled[task_id] = record
+        if run_key:
+            self._runs[run_key] = record
         return task_id
 
     async def dequeue(self, queue: str = "default", timeout: float = 1.0) -> Optional[Dict]:
-        now = time.time()
-        expired = [tid for tid, t in self._scheduled.items() if t <= now]
+        now = self._clock()
+        expired = [tid for tid, record in self._scheduled.items() if record["ready_at"] <= now]
         for tid in expired:
-            task = self._scheduled.pop(tid)
-            if task:
-                self.enqueue(task, queue)
+            self._release_scheduled_task(tid, queue)
 
         if queue in self._queues and len(self._queues[queue]) > 0:
             task = self._queues[queue].pop()
             if task:
                 self._in_flight[task["id"]] = task
+                run_key = task.get("run_key")
+                if run_key and run_key in self._runs and self._runs[run_key]["task_id"] == task["id"]:
+                    self._runs[run_key]["state"] = "in_flight"
+                    self._record_run_decision(self._runs[run_key], "dispatched", queue)
                 return task
         return None
 
     def complete(self, task_id: str) -> bool:
-        return self._in_flight.pop(task_id, None) is not None
+        task = self._in_flight.pop(task_id, None)
+        if not task:
+            return False
+        run_key = task.get("run_key")
+        if run_key and run_key in self._runs and self._runs[run_key]["task_id"] == task_id:
+            self._runs[run_key]["state"] = "completed"
+            self._record_run_decision(self._runs[run_key], "completed", task.get("queue", "default"))
+        return True
 
     def fail(self, task_id: str, queue: str = "default") -> bool:
         task = self._in_flight.pop(task_id, None)
         if task:
-            task["retries"] += 1
+            task["retries"] = task.get("retries", 0) + 1
+            run_key = task.get("run_key")
             if task["retries"] < self._max_retries:
                 self.enqueue(task, queue, priority=task.get("priority", 0))
+                if run_key and run_key in self._runs and self._runs[run_key]["task_id"] == task_id:
+                    self._runs[run_key]["state"] = "queued"
+                    self._record_run_decision(self._runs[run_key], "retried", queue)
                 return True
+            if run_key and run_key in self._runs and self._runs[run_key]["task_id"] == task_id:
+                self._runs[run_key]["state"] = "failed"
+                self._record_run_decision(self._runs[run_key], "failed", queue)
         return False
+
+    def _record_run_decision(self, record: Dict[str, Any], decision: str, queue: str) -> None:
+        audit = record.setdefault("audit", [])
+        audit.append(
+            {
+                "decision": decision,
+                "queue": queue,
+                "at": self._wall_clock(),
+            }
+        )
+        if len(audit) > self._audit_limit:
+            del audit[:-self._audit_limit]
+
+    def _release_scheduled_task(self, task_id: str, queue: str) -> bool:
+        record = self._scheduled.get(task_id)
+        if not record or record["state"] != "scheduled":
+            return False
+        if record["queue"] != queue:
+            self._record_run_decision(record, "deferred", queue)
+            return False
+
+        record["state"] = "queued"
+        self._record_run_decision(record, "released", queue)
+
+        task = record["task"]
+        task["scheduler_audit"] = list(record["audit"])
+        self.enqueue(task, queue=record["queue"], priority=record["priority"])
+        self._scheduled.pop(task_id, None)
+        return True
 
 # 2019-04-25T08:37:12 update
 
