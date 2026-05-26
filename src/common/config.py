@@ -4,6 +4,8 @@ import os
 import json
 from typing import Any, Dict, Optional
 
+import yaml
+
 
 class Config:
     def __init__(self, config_path: Optional[str] = None):
@@ -14,6 +16,10 @@ class Config:
 
     def load(self, path: str) -> None:
         with open(path) as f:
+            suffix = os.path.splitext(path)[1].lower()
+            if suffix in {".yaml", ".yml"}:
+                self._data = yaml.safe_load(f) or {}
+                return
             self._data = json.load(f)
 
     def _load_env_overrides(self) -> None:

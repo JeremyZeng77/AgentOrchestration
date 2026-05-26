@@ -10,6 +10,13 @@ class TestConfig:
         assert config.get("app.name") == "test"
         assert config.get("app.port") == 8080
 
+    def test_load_yaml_config(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("app:\n  name: test\n  port: 8080\n")
+        config = Config(str(config_file))
+        assert config.get("app.name") == "test"
+        assert config.get("app.port") == 8080
+
     def test_default_value(self):
         config = Config()
         assert config.get("nonexistent.key", "default") == "default"
