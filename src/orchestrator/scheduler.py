@@ -33,14 +33,16 @@ class PriorityQueue:
 class TaskScheduler:
     def __init__(self):
         self._queues: Dict[str, PriorityQueue] = {}
-        self._scheduled: Dict[str, float] = {}
+        self._scheduled: Dict[str, Dict[str, Any]] = {}
         self._in_flight: Dict[str, Dict] = {}
         self._max_retries = 3
+        self._clock = time.monotonic
+        self._wall_clock = time.time
 
     def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
         task_id = str(uuid4())
         task["id"] = task_id
-        task["enqueued_at"] = time.time()
+        task["enqueued_at"] = self._wall_clock()
         task["retries"] = 0
 
         if queue not in self._queues:
@@ -51,16 +53,29 @@ class TaskScheduler:
     def schedule(self, task: Dict, delay: float, queue: str = "default", priority: int = 0) -> str:
         task_id = str(uuid4())
         task["id"] = task_id
-        self._scheduled[task_id] = time.time() + delay
+        task["enqueued_at"] = self._wall_clock()
+        task["retries"] = 0
+        self._scheduled[task_id] = {
+            "ready_at": self._clock() + delay,
+            "task": task,
+            "queue": queue,
+            "priority": priority,
+        }
         return task_id
 
     async def dequeue(self, queue: str = "default", timeout: float = 1.0) -> Optional[Dict]:
-        now = time.time()
-        expired = [tid for tid, t in self._scheduled.items() if t <= now]
+        now = self._clock()
+        expired = [tid for tid, scheduled in self._scheduled.items() if scheduled["ready_at"] <= now]
         for tid in expired:
-            task = self._scheduled.pop(tid)
-            if task:
-                self.enqueue(task, queue)
+            scheduled = self._scheduled.pop(tid)
+            task = scheduled["task"]
+            target_queue = scheduled["queue"]
+            if task and target_queue == queue:
+                if target_queue not in self._queues:
+                    self._queues[target_queue] = PriorityQueue()
+                self._queues[target_queue].push(task, scheduled["priority"])
+            elif task:
+                self._scheduled[tid] = scheduled
 
         if queue in self._queues and len(self._queues[queue]) > 0:
             task = self._queues[queue].pop()

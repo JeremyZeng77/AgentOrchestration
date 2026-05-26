@@ -1,5 +1,15 @@
 import pytest
-from src.orchestrator.scheduler import TaskScheduler
+import importlib.util
+from pathlib import Path
+
+
+SCHEDULER_PATH = Path(__file__).resolve().parents[1] / "src" / "orchestrator" / "scheduler.py"
+SCHEDULER_SPEC = importlib.util.spec_from_file_location("task_scheduler", SCHEDULER_PATH)
+scheduler_module = importlib.util.module_from_spec(SCHEDULER_SPEC)
+assert SCHEDULER_SPEC is not None and SCHEDULER_SPEC.loader is not None
+SCHEDULER_SPEC.loader.exec_module(scheduler_module)
+
+TaskScheduler = scheduler_module.TaskScheduler
 
 
 class TestTaskScheduler:
@@ -35,6 +45,51 @@ class TestTaskScheduler:
         import asyncio
         task = asyncio.run(self.scheduler.dequeue())
         assert self.scheduler.fail(task["id"])
+
+    def test_scheduled_task_keeps_payload_and_priority(self):
+        import asyncio
+
+        task_id = self.scheduler.schedule(
+            {"type": "scheduled", "payload": {"data": 7}},
+            delay=0,
+            priority=9,
+        )
+
+        task = asyncio.run(self.scheduler.dequeue())
+
+        assert task["id"] == task_id
+        assert task["type"] == "scheduled"
+        assert task["payload"] == {"data": 7}
+
+    def test_scheduled_task_stays_in_its_target_queue(self):
+        import asyncio
+
+        self.scheduler.schedule({"type": "background"}, delay=0, queue="background")
+
+        assert asyncio.run(self.scheduler.dequeue()) is None
+
+        task = asyncio.run(self.scheduler.dequeue(queue="background"))
+        assert task["type"] == "background"
+
+    def test_schedule_uses_monotonic_clock_for_readiness(self):
+        import asyncio
+
+        monotonic_now = 10.0
+        wall_now = 1000.0
+
+        self.scheduler._clock = lambda: monotonic_now
+        self.scheduler._wall_clock = lambda: wall_now
+
+        self.scheduler.schedule({"type": "heartbeat"}, delay=5)
+
+        wall_now = 1.0
+        monotonic_now = 12.0
+        assert asyncio.run(self.scheduler.dequeue()) is None
+
+        wall_now = 50000.0
+        monotonic_now = 15.0
+        task = asyncio.run(self.scheduler.dequeue())
+        assert task["type"] == "heartbeat"
 
 # 2019-01-09T19:07:03 update
 
