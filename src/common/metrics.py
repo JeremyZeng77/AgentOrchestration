@@ -2,17 +2,23 @@
 
 import time
 from collections import defaultdict
-from typing import Dict, List
+from typing import Callable, Dict, List, Optional
 from threading import Lock
 
 
 class MetricsCollector:
-    def __init__(self):
+    def __init__(
+        self,
+        name_policy: Optional[Callable[[str], bool]] = None,
+        sanitizer: Optional[Callable[[str], str]] = None,
+    ):
         self._lock = Lock()
         self._counters: Dict[str, int] = defaultdict(int)
         self._gauges: Dict[str, float] = {}
         self._histograms: Dict[str, List[float]] = defaultdict(list)
         self._timers: Dict[str, float] = {}
+        self._name_policy = name_policy
+        self._sanitizer = sanitizer
 
     def increment(self, metric: str, value: int = 1) -> None:
         with self._lock:
@@ -34,17 +40,45 @@ class MetricsCollector:
         with self._lock:
             if metric in self._timers:
                 duration = time.time() - self._timers.pop(metric)
-                self.observe(metric, duration)
+                self._histograms[metric].append(duration)
                 return duration
         return 0.0
 
+    def _export_metric_name(self, metric: str) -> Optional[str]:
+        if not self._name_policy or self._name_policy(metric):
+            return metric
+        if self._sanitizer:
+            return self._sanitizer(metric)
+        return None
+
     def snapshot(self) -> Dict:
         with self._lock:
+            counters = defaultdict(int)
+            gauges = {}
+            histograms = defaultdict(list)
+
+            for metric, value in self._counters.items():
+                export_name = self._export_metric_name(metric)
+                if export_name is not None:
+                    counters[export_name] += value
+
+            for metric, value in self._gauges.items():
+                export_name = self._export_metric_name(metric)
+                if export_name is not None:
+                    gauges[export_name] = value
+
+            for metric, values in self._histograms.items():
+                export_name = self._export_metric_name(metric)
+                if export_name is not None:
+                    histograms[export_name].extend(values)
+
             return {
-                "counters": dict(self._counters),
-                "gauges": dict(self._gauges),
-                "histograms": {k: {"count": len(v), "sum": sum(v), "avg": sum(v) / len(v) if v else 0}
-                               for k, v in self._histograms.items()},
+                "counters": dict(counters),
+                "gauges": gauges,
+                "histograms": {
+                    k: {"count": len(v), "sum": sum(v), "avg": sum(v) / len(v) if v else 0}
+                    for k, v in histograms.items()
+                },
             }
 
 

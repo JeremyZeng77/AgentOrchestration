@@ -31,6 +31,29 @@ class TestMetricsCollector:
         duration = self.metrics.stop_timer("operation")
         assert duration > 0.005
 
+    def test_snapshot_sanitizes_names_that_fail_policy(self):
+        metrics = MetricsCollector(
+            name_policy=lambda name: ".prod." not in name,
+            sanitizer=lambda name: name.replace(".prod", ""),
+        )
+
+        metrics.increment("requests.prod.total", 2)
+        metrics.observe("latency.prod.ms", 0.5)
+        snapshot = metrics.snapshot()
+
+        assert "requests.total" in snapshot["counters"]
+        assert "requests.prod.total" not in snapshot["counters"]
+        assert snapshot["counters"]["requests.total"] == 2
+        assert snapshot["histograms"]["latency.ms"]["count"] == 1
+
+    def test_snapshot_drops_names_that_fail_policy_without_sanitizer(self):
+        metrics = MetricsCollector(name_policy=lambda name: not name.endswith(".prod"))
+
+        metrics.gauge("memory.prod", 42.0)
+        snapshot = metrics.snapshot()
+
+        assert snapshot["gauges"] == {}
+
 # 2019-07-16T09:29:21 update
 
 # 2019-09-09T13:35:42 update
