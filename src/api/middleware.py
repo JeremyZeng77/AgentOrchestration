@@ -2,12 +2,37 @@
 
 import time
 import logging
-from typing import Callable
+from typing import Callable, Iterable, Optional
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
+
+
+class MethodGuardMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app, blocked_methods: Optional[Iterable[str]] = None):
+        super().__init__(app)
+        blocked = blocked_methods or ("TRACE",)
+        self.blocked_methods = {method.upper() for method in blocked}
+
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        request.scope["_ao_request_method"] = request.method.upper()
+        try:
+            if request.scope["_ao_request_method"] in self.blocked_methods:
+                allowed = [
+                    method
+                    for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD")
+                    if method not in self.blocked_methods
+                ]
+                return Response(
+                    status_code=405,
+                    content="Method Not Allowed",
+                    headers={"Allow": ", ".join(allowed)},
+                )
+            return await call_next(request)
+        finally:
+            request.scope.pop("_ao_request_method", None)
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -45,10 +70,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 class LoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         start = time.time()
-        response = await call_next(request)
-        duration = time.time() - start
-        logger.info(f"{request.method} {request.url.path} {response.status_code} {duration:.3f}s")
-        return response
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            duration = time.time() - start
+            logger.info(f"{request.method} {request.url.path} {status_code} {duration:.3f}s")
 
 # 2019-03-01T18:35:19 update
 
